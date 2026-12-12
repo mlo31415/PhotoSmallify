@@ -55,6 +55,9 @@ JpegQuality=90
 # The file types which can be opened.
 OpenWildcard="Images (*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp)|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp|All files (*.*)|*.*"
 
+# The image extensions the Next button steps through (the same set the Open dialog offers).
+ImageExtensions={".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
+
 # How close the mouse needs to be to a side of the rectangle to grab it, in 96-to-the-inch
 # units (turned into real pixels with FromDIP()).
 GrabDistance=6
@@ -191,7 +194,8 @@ class PhotoSmallifyDropTarget(wx.FileDropTarget):
     def OnDropFiles(self, x, y, filenames) -> bool:
         if len(filenames) == 0:
             return False
-        wx.CallAfter(self.Frame.LoadPhoto, filenames[0])     # Not inside the drop, so Explorer is not left waiting on a message box
+        # Not handled inside the drop, so Explorer is not left waiting on a message box.
+        wx.CallAfter(self.Frame.PhotosDropped, list(filenames))
         return True
 
 
@@ -471,6 +475,7 @@ class PhotoSmallifyFrame(wx.Frame):
 
         self.State=ReadState()
         self.PhotoPath=""
+        self.LastPath=""            # The most recent photo loaded, kept past Save/Delete so Next can step on
         self.Obfuscate=False        # The mode toggle; no effect on Save yet
 
         fileMenu=wx.Menu()
@@ -501,10 +506,14 @@ class PhotoSmallifyFrame(wx.Frame):
         mode.Add(self.rbObfuscate)
         top.Add(mode, 0, wx.ALIGN_CENTER_VERTICAL|wx.LEFT, 15)
 
-        # Delete and Exit sit at the right-hand end of the row.
+        # Delete, Process Batch, Next and Exit sit at the right-hand end of the row.
         top.AddStretchSpacer()
         self.bDelete=wx.Button(panel, label="Delete")
         top.Add(self.bDelete, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
+        self.bBatch=wx.Button(panel, label="Process Batch")
+        top.Add(self.bBatch, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
+        self.bNext=wx.Button(panel, label="Next")
+        top.Add(self.bNext, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
         self.bExit=wx.Button(panel, label="Exit")
         top.Add(self.bExit, 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -529,9 +538,15 @@ class PhotoSmallifyFrame(wx.Frame):
         self.rbSmallify.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
         self.rbObfuscate.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
         self.bDelete.Bind(wx.EVT_BUTTON, self.OnDelete)
+        self.bBatch.Bind(wx.EVT_BUTTON, self.OnProcessBatch)
+        self.bNext.Bind(wx.EVT_BUTTON, self.OnNext)
         self.bExit.Bind(wx.EVT_BUTTON, lambda event: self.Close())
         self.Bind(wx.EVT_CHAR_HOOK, self.OnCharHook)
         self.Bind(wx.EVT_CLOSE, self.OnClose)
+
+        # Just Smallify is the default, so Process Batch and Next start greyed out.
+        self.bBatch.Enable(False)
+        self.bNext.Enable(False)
 
         self.PlaceWindow()
 
@@ -554,11 +569,53 @@ class PhotoSmallifyFrame(wx.Frame):
             wx.MessageBox(f"Unable to open {os.path.basename(path)}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
             return
         self.PhotoPath=path
+        self.LastPath=path
         self.State["Folder"]=os.path.dirname(path)
         self.Photo.SetImage(im)
         self.SetTitle(f"PhotoSmallify - {os.path.basename(path)}")
         self.SetStatusText(f"{os.path.basename(path)}: {im.size[0]} x {im.size[1]}")
         self.Photo.SetFocus()
+
+
+    # A drop.  In Just Smallify mode every dropped photo is turned straight into a small copy;
+    # in Obfuscate mode the first is loaded for editing (that mode's behaviour is still to come).
+    def PhotosDropped(self, paths: list[str]) -> None:
+        if self.Obfuscate:
+            self.LoadPhoto(paths[0])
+        else:
+            self.SmallifyDropped(paths)
+
+
+    # Make a small copy of each dropped photo, beside the original and under its name with
+    # " (small)" added, asking before replacing any that is already there.
+    def SmallifyDropped(self, paths: list[str]) -> None:
+        paths=[p for p in paths if os.path.splitext(p)[1].lower() in ImageExtensions]
+        if len(paths) == 0:
+            return
+        longestSide=self.LongestSide()
+        if longestSide is None:
+            return
+
+        made=0
+        failed=[]
+        for path in paths:
+            smallPath=SmallName(path)
+            if os.path.exists(smallPath):
+                if wx.MessageBox(f"{os.path.basename(smallPath)} already exists in {os.path.dirname(smallPath)}.\n\nReplace it?",
+                                 "PhotoSmallify", wx.YES_NO|wx.ICON_QUESTION, self) != wx.YES:
+                    continue
+            try:
+                small=Smallify(LoadImage(path), None, longestSide)
+                SaveAsCleanJpeg(small, smallPath)
+                made+=1
+            except Exception as e:
+                failed.append(f"{os.path.basename(path)}: {e}")
+
+        self.tLongestSide.SetValue("")
+        if len(failed) > 0:
+            wx.MessageBox("Could not make a small copy of:\n\n"+"\n".join(failed),
+                          "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+        self.SetStatusText(f"Made {made} small {'copy' if made == 1 else 'copies'}")
 
 
     def OnOpen(self, event) -> None:
@@ -570,22 +627,31 @@ class PhotoSmallifyFrame(wx.Frame):
         self.LoadPhoto(path)
 
 
+    # The longest side to reduce to, for Save or for a dropped batch: the number typed into the
+    # box, or the default when it is empty.  Returns None (after an error) if the box holds junk.
+    def LongestSide(self) -> int|None:
+        text=self.tLongestSide.GetValue().strip()
+        if text == "":
+            return DefaultLongestSide
+        try:
+            value=int(text)
+        except ValueError:
+            value=0
+        if value <= 0:
+            wx.MessageBox(f"The longest side must be a whole number of pixels, such as {DefaultLongestSide}.",
+                          "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+            self.tLongestSide.SetFocus()
+            return None
+        return value
+
+
     def OnSave(self, event) -> None:
         if self.Photo.Image is None:
             return
 
-        text=self.tLongestSide.GetValue().strip()
-        longestSide=DefaultLongestSide
-        if len(text) > 0:
-            try:
-                longestSide=int(text)
-            except ValueError:
-                longestSide=0
-            if longestSide <= 0:
-                wx.MessageBox(f"The longest side must be a whole number of pixels, such as {DefaultLongestSide}.",
-                              "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
-                self.tLongestSide.SetFocus()
-                return
+        longestSide=self.LongestSide()
+        if longestSide is None:
+            return
 
         smallPath=SmallName(self.PhotoPath)
         if os.path.exists(smallPath):
@@ -607,10 +673,13 @@ class PhotoSmallifyFrame(wx.Frame):
         self.SetStatusText(f"Saved {os.path.basename(smallPath)}: {small.size[0]} x {small.size[1]}")
 
 
-    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".  For now it
-    # only sets the flag; Save does not yet do anything different in Obfuscate mode.
+    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".  Process Batch
+    # and Next belong to the Obfuscate (load-and-step) workflow, so they are greyed out while
+    # Just Smallify is selected, where a drop makes small copies directly.
     def OnModeChange(self, event) -> None:
         self.Obfuscate=self.rbObfuscate.GetValue()
+        self.bBatch.Enable(self.Obfuscate)
+        self.bNext.Enable(self.Obfuscate)
 
 
     # Move the loaded original to the Recycle Bin (recoverable) and empty the window, after
@@ -631,6 +700,33 @@ class PhotoSmallifyFrame(wx.Frame):
         self.Photo.SetImage(None)
         self.SetTitle("PhotoSmallify")
         self.SetStatusText(f"Moved {name} to the Recycle Bin")
+
+
+    # Load the next image (alphabetically) in the current photo's folder.  It works from the
+    # loaded photo, or -- after a Save or Delete has emptied the window -- from the last one
+    # loaded, so the usual "smallify, Next, smallify" flow steps through a folder.  Looking for
+    # the first name after the current one (rather than the current one's position) means it
+    # still finds the next photo when the current one has just been deleted.
+    def OnNext(self, event) -> None:
+        base=self.PhotoPath or self.LastPath
+        if base == "":
+            return
+        folder=os.path.dirname(base)
+        here=os.path.basename(base).lower()
+        try:
+            names=[n for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in ImageExtensions]
+        except OSError:
+            return
+        nxt=min((n for n in names if n.lower() > here), key=str.lower, default=None)
+        if nxt is None:
+            self.SetStatusText("No next image in this folder")
+            return
+        self.LoadPhoto(os.path.join(folder, nxt))
+
+
+    # Placeholder: what "Process Batch" does is still to be specified.
+    def OnProcessBatch(self, event) -> None:
+        self.SetStatusText("Process Batch is not wired up yet")
 
 
     # Esc clears the rectangle.  Everything else goes on to wherever it was going.
