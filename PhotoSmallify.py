@@ -214,6 +214,7 @@ class PhotoPanel(wx.Panel):
         self.Scale=1.0                          # Screen pixels per photo pixel
         self.OffsetX=0                          # Where the photo's top-left corner is on the panel
         self.OffsetY=0
+        self.Message=""                         # Big centred text shown when there is no photo (e.g. "5 photos dropped")
 
         self.Rectangle: list[float]|None=None        # [left, top, right, bottom], in photo pixels
         self.Dragging: str|None=None            # "new", "move", or the sides being dragged ("l", "tr", ...)
@@ -233,12 +234,19 @@ class PhotoPanel(wx.Panel):
         self.Image=im
         self.Preview=None
         if im is not None:
+            self.Message=""         # A real photo replaces any "N photos dropped" message
             self.Preview=im.copy()
             displayWidth, displayHeight=wx.GetDisplaySize()
             self.Preview.thumbnail((displayWidth, displayHeight), Image.BILINEAR)
         self.Rectangle=None
         self.Dragging=None
         self.Bitmap=None
+        self.Refresh()
+
+
+    # Show a line of big centred text in place of a photo (empty string for the normal prompt).
+    def SetMessage(self, text: str) -> None:
+        self.Message=text
         self.Refresh()
 
 
@@ -364,8 +372,12 @@ class PhotoPanel(wx.Panel):
         dc.Clear()
 
         if self.Image is None:
-            prompt="Open a photo (Ctrl-O) or drop one here"
             dc.SetTextForeground(wx.Colour(*PromptColour))
+            if self.Message != "":
+                prompt=self.Message
+                dc.SetFont(wx.Font(wx.FontInfo(25)))        # 25-point, for the "N photos dropped" count
+            else:
+                prompt="Open a photo (Ctrl-O) or drop one here"
             textWidth, textHeight=dc.GetTextExtent(prompt)
             panelWidth, panelHeight=self.GetClientSize()
             dc.DrawText(prompt, (panelWidth-textWidth)//2, (panelHeight-textHeight)//2)
@@ -475,8 +487,12 @@ class PhotoSmallifyFrame(wx.Frame):
 
         self.State=ReadState()
         self.PhotoPath=""
-        self.LastPath=""            # The most recent photo loaded, kept past Save/Delete so Next can step on
         self.Obfuscate=False        # The mode toggle; no effect on Save yet
+
+        # The photos dropped in, stepped through one at a time with Next/Skip/Delete.  QueueIndex
+        # is the one now showing, or -1 while only the "N photos dropped" count is up.
+        self.Queue: list[str]=[]
+        self.QueueIndex=-1
 
         fileMenu=wx.Menu()
         miOpen=fileMenu.Append(wx.ID_OPEN, "&Open...\tCtrl+O")
@@ -506,7 +522,7 @@ class PhotoSmallifyFrame(wx.Frame):
         mode.Add(self.rbObfuscate)
         top.Add(mode, 0, wx.ALIGN_CENTER_VERTICAL|wx.LEFT, 15)
 
-        # Delete, Process Batch, Next and Exit sit at the right-hand end of the row.
+        # Delete, Process Batch, Next, Skip and Exit sit at the right-hand end of the row.
         top.AddStretchSpacer()
         self.bDelete=wx.Button(panel, label="Delete")
         top.Add(self.bDelete, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
@@ -514,6 +530,8 @@ class PhotoSmallifyFrame(wx.Frame):
         top.Add(self.bBatch, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
         self.bNext=wx.Button(panel, label="Next")
         top.Add(self.bNext, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
+        self.bSkip=wx.Button(panel, label="Skip")
+        top.Add(self.bSkip, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
         self.bExit=wx.Button(panel, label="Exit")
         top.Add(self.bExit, 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -540,14 +558,10 @@ class PhotoSmallifyFrame(wx.Frame):
         self.bDelete.Bind(wx.EVT_BUTTON, self.OnDelete)
         self.bBatch.Bind(wx.EVT_BUTTON, self.OnProcessBatch)
         self.bNext.Bind(wx.EVT_BUTTON, self.OnNext)
+        self.bSkip.Bind(wx.EVT_BUTTON, self.OnSkip)
         self.bExit.Bind(wx.EVT_BUTTON, lambda event: self.Close())
         self.Bind(wx.EVT_CHAR_HOOK, self.OnCharHook)
         self.Bind(wx.EVT_CLOSE, self.OnClose)
-
-        # Just Smallify is the default, so Delete, Process Batch and Next start greyed out.
-        self.bDelete.Enable(False)
-        self.bBatch.Enable(False)
-        self.bNext.Enable(False)
 
         self.PlaceWindow()
 
@@ -570,7 +584,6 @@ class PhotoSmallifyFrame(wx.Frame):
             wx.MessageBox(f"Unable to open {os.path.basename(path)}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
             return
         self.PhotoPath=path
-        self.LastPath=path
         self.State["Folder"]=os.path.dirname(path)
         self.Photo.SetImage(im)
         self.SetTitle(f"PhotoSmallify - {os.path.basename(path)}")
@@ -578,45 +591,74 @@ class PhotoSmallifyFrame(wx.Frame):
         self.Photo.SetFocus()
 
 
-    # A drop.  In Just Smallify mode every dropped photo is turned straight into a small copy;
-    # in Obfuscate mode the first is loaded for editing (that mode's behaviour is still to come).
+    # A drop, in either mode.  One photo is loaded for viewing/cropping; several just put up a
+    # "N photos dropped" count, and the drop becomes the queue the buttons step through.
     def PhotosDropped(self, paths: list[str]) -> None:
-        if self.Obfuscate:
-            self.LoadPhoto(paths[0])
-        else:
-            self.SmallifyDropped(paths)
-
-
-    # Make a small copy of each dropped photo, beside the original and under its name with
-    # " (small)" added, asking before replacing any that is already there.
-    def SmallifyDropped(self, paths: list[str]) -> None:
         paths=[p for p in paths if os.path.splitext(p)[1].lower() in ImageExtensions]
         if len(paths) == 0:
             return
-        longestSide=self.LongestSide()
-        if longestSide is None:
-            return
+        self.Queue=paths
+        if len(paths) == 1:
+            self.QueueIndex=0
+            self.LoadPhoto(paths[0])
+        else:
+            self.QueueIndex=-1          # Nothing showing yet; the first Next brings up photo 1
+            self.PhotoPath=""
+            self.Photo.SetImage(None)
+            self.SetTitle("PhotoSmallify")
+            self.Photo.SetMessage(f"{len(paths)} photos dropped")
+            self.SetStatusText(f"{len(paths)} photos dropped")
 
-        made=0
-        failed=[]
-        for path in paths:
-            smallPath=SmallName(path)
-            if os.path.exists(smallPath):
-                if wx.MessageBox(f"{os.path.basename(smallPath)} already exists in {os.path.dirname(smallPath)}.\n\nReplace it?",
-                                 "PhotoSmallify", wx.YES_NO|wx.ICON_QUESTION, self) != wx.YES:
-                    continue
-            try:
-                small=Smallify(LoadImage(path), None, longestSide)
-                SaveAsCleanJpeg(small, smallPath)
-                made+=1
-            except Exception as e:
-                failed.append(f"{os.path.basename(path)}: {e}")
 
-        self.tLongestSide.SetValue("")
-        if len(failed) > 0:
-            wx.MessageBox("Could not make a small copy of:\n\n"+"\n".join(failed),
-                          "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
-        self.SetStatusText(f"Made {made} small {'copy' if made == 1 else 'copies'}")
+    # Show the queued photo QueueIndex now points at, or -- when it has run off the end -- empty
+    # the window and reset.
+    def ShowQueueCurrent(self) -> None:
+        if 0 <= self.QueueIndex < len(self.Queue):
+            self.LoadPhoto(self.Queue[self.QueueIndex])
+        else:
+            self.Queue=[]
+            self.QueueIndex=-1
+            self.PhotoPath=""
+            self.Photo.SetImage(None)
+            self.Photo.SetMessage("")
+            self.SetTitle("PhotoSmallify")
+            self.SetStatusText("Done")
+
+
+    # Act on the photo now showing and move on to the next in the queue.  Next makes a small copy
+    # (cropped if a rectangle was drawn), Skip leaves it untouched, Delete recycles the original.
+    # From the "N photos dropped" state nothing is showing yet, so all three just bring up photo 1.
+    def StepQueue(self, process: bool, delete: bool) -> None:
+        if 0 <= self.QueueIndex < len(self.Queue) and self.Photo.Image is not None:
+            path=self.Queue[self.QueueIndex]
+            if delete:
+                try:
+                    send2trash(os.path.abspath(path))
+                    self.SetStatusText(f"Moved {os.path.basename(path)} to the Recycle Bin")
+                except Exception as e:
+                    wx.MessageBox(f"Unable to delete {os.path.basename(path)}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+                    return
+            elif process and not self.Obfuscate:        # Obfuscate processing is still to come
+                longestSide=self.LongestSide()
+                if longestSide is None:
+                    return
+                err=self.MakeSmallCopy(path, self.Photo.CropBox(), longestSide)
+                if err != "":
+                    wx.MessageBox(f"Unable to save:\n{err}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+                    return
+                self.SetStatusText(f"Made {os.path.basename(SmallName(path))}")
+        self.QueueIndex+=1
+        self.ShowQueueCurrent()
+
+
+    # Make a small copy of one photo (cropped to box if given) beside the original, under its name
+    # with " (small)" added.  Returns "" on success, or a short error line.
+    def MakeSmallCopy(self, path: str, box, longestSide: int) -> str:
+        try:
+            SaveAsCleanJpeg(Smallify(LoadImage(path), box, longestSide), SmallName(path))
+            return ""
+        except Exception as e:
+            return f"{os.path.basename(path)}: {e}"
 
 
     def OnOpen(self, event) -> None:
@@ -625,6 +667,8 @@ class PhotoSmallifyFrame(wx.Frame):
             if dlg.ShowModal() != wx.ID_OK:
                 return
             path=dlg.GetPath()
+        self.Queue=[path]       # A one-photo queue, so Next/Skip/Delete work the same way
+        self.QueueIndex=0
         self.LoadPhoto(path)
 
 
@@ -674,61 +718,48 @@ class PhotoSmallifyFrame(wx.Frame):
         self.SetStatusText(f"Saved {os.path.basename(smallPath)}: {small.size[0]} x {small.size[1]}")
 
 
-    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".  Delete,
-    # Process Batch and Next belong to the Obfuscate (load-and-step) workflow, so they are greyed
-    # out while Just Smallify is selected, where a drop makes small copies directly.
+    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".
     def OnModeChange(self, event) -> None:
         self.Obfuscate=self.rbObfuscate.GetValue()
-        self.bDelete.Enable(self.Obfuscate)
-        self.bBatch.Enable(self.Obfuscate)
-        self.bNext.Enable(self.Obfuscate)
 
 
-    # Move the loaded original to the Recycle Bin (recoverable) and empty the window, after
-    # asking.  The small copy, if one was saved, is left alone.
-    def OnDelete(self, event) -> None:
-        if self.Photo.Image is None:
-            return
-        name=os.path.basename(self.PhotoPath)
-        if wx.MessageBox(f"Move {name} to the Recycle Bin?", "PhotoSmallify",
-                         wx.YES_NO|wx.ICON_QUESTION, self) != wx.YES:
-            return
-        try:
-            send2trash(os.path.abspath(self.PhotoPath))
-        except Exception as e:
-            wx.MessageBox(f"Unable to delete {name}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
-            return
-        self.PhotoPath=""
-        self.Photo.SetImage(None)
-        self.SetTitle("PhotoSmallify")
-        self.SetStatusText(f"Moved {name} to the Recycle Bin")
-
-
-    # Load the next image (alphabetically) in the current photo's folder.  It works from the
-    # loaded photo, or -- after a Save or Delete has emptied the window -- from the last one
-    # loaded, so the usual "smallify, Next, smallify" flow steps through a folder.  Looking for
-    # the first name after the current one (rather than the current one's position) means it
-    # still finds the next photo when the current one has just been deleted.
+    # Next: process the photo now showing and move to the next.  Skip: move on, leaving it alone.
+    # Delete: recycle the original and move on.
     def OnNext(self, event) -> None:
-        base=self.PhotoPath or self.LastPath
-        if base == "":
-            return
-        folder=os.path.dirname(base)
-        here=os.path.basename(base).lower()
-        try:
-            names=[n for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in ImageExtensions]
-        except OSError:
-            return
-        nxt=min((n for n in names if n.lower() > here), key=str.lower, default=None)
-        if nxt is None:
-            self.SetStatusText("No next image in this folder")
-            return
-        self.LoadPhoto(os.path.join(folder, nxt))
+        self.StepQueue(process=True, delete=False)
+
+    def OnSkip(self, event) -> None:
+        self.StepQueue(process=False, delete=False)
+
+    def OnDelete(self, event) -> None:
+        self.StepQueue(process=False, delete=True)
 
 
-    # Placeholder: what "Process Batch" does is still to be specified.
+    # Process Batch (Just Smallify only): make a small copy of every dropped photo at once.
     def OnProcessBatch(self, event) -> None:
-        self.SetStatusText("Process Batch is not wired up yet")
+        if self.Obfuscate:
+            self.SetStatusText("Process Batch is not wired up for Obfuscate yet")
+            return
+        if len(self.Queue) == 0:
+            self.SetStatusText("Nothing to batch -- drop some photos first")
+            return
+        longestSide=self.LongestSide()
+        if longestSide is None:
+            return
+        made=0
+        failed=[]
+        for path in self.Queue:
+            err=self.MakeSmallCopy(path, None, longestSide)      # whole-batch copies are not cropped
+            if err == "":
+                made+=1
+            else:
+                failed.append(err)
+        self.QueueIndex=len(self.Queue)
+        self.ShowQueueCurrent()         # queue consumed -> empties the window
+        if len(failed) > 0:
+            wx.MessageBox("Could not make a small copy of:\n\n"+"\n".join(failed),
+                          "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+        self.SetStatusText(f"Made {made} small {'copy' if made == 1 else 'copies'}")
 
 
     # Esc clears the rectangle.  Everything else goes on to wherever it was going.
