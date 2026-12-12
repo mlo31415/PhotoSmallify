@@ -544,7 +544,8 @@ class PhotoSmallifyFrame(wx.Frame):
         self.Bind(wx.EVT_CHAR_HOOK, self.OnCharHook)
         self.Bind(wx.EVT_CLOSE, self.OnClose)
 
-        # Just Smallify is the default, so Process Batch and Next start greyed out.
+        # Just Smallify is the default, so Delete, Process Batch and Next start greyed out.
+        self.bDelete.Enable(False)
         self.bBatch.Enable(False)
         self.bNext.Enable(False)
 
@@ -673,11 +674,12 @@ class PhotoSmallifyFrame(wx.Frame):
         self.SetStatusText(f"Saved {os.path.basename(smallPath)}: {small.size[0]} x {small.size[1]}")
 
 
-    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".  Process Batch
-    # and Next belong to the Obfuscate (load-and-step) workflow, so they are greyed out while
-    # Just Smallify is selected, where a drop makes small copies directly.
+    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".  Delete,
+    # Process Batch and Next belong to the Obfuscate (load-and-step) workflow, so they are greyed
+    # out while Just Smallify is selected, where a drop makes small copies directly.
     def OnModeChange(self, event) -> None:
         self.Obfuscate=self.rbObfuscate.GetValue()
+        self.bDelete.Enable(self.Obfuscate)
         self.bBatch.Enable(self.Obfuscate)
         self.bNext.Enable(self.Obfuscate)
 
