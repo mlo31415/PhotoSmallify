@@ -9,8 +9,11 @@ saved -- the right way up, as its EXIF orientation says it should be.  If severa
 dropped at once only the first is loaded.  Loading a photo replaces whatever photo was there:
 the original file is never changed, so nothing can be lost by it.
 
-An image can also be dragged straight in from a browser window.  As it has no file of its own,
-there is nothing to sit a copy beside, so saving it (Save, Next or Save As) asks where the copy
+An image can also be dragged straight in from a browser window, or pasted in with Ctrl+V after
+"Copy image" in the browser.  (Paste is the way to bring in a photo the browser will not let you
+drag -- one from Google Photos, say, which hands a drag only a login-gated link, but rasterises
+the photo onto the clipboard when you copy it.)  A dragged or pasted image has no file of its own,
+so there is nothing to sit a copy beside: saving it (Save, Next or Save As) asks where the copy
 should go; Delete or Skip simply lets it go.
 
 A red rectangle may be drawn on the photo with the mouse to say what is to be kept.  Drawing
@@ -198,6 +201,25 @@ def BitmapToImage(bmp: wx.Bitmap) -> Image.Image|None:
     if img.HasAlpha():
         pil.putalpha(Image.frombytes("L", size, bytes(img.GetAlpha())))
     return FlattenToRGB(pil)
+
+
+# Read an image off the clipboard, or None if there is none.  This is the way to bring in a photo
+# that a browser will not hand over on a drag, such as one from Google Photos: "Copy image" in the
+# browser rasterises it onto the clipboard (as a DIB, which Windows also offers as a bitmap), even
+# though a drag of the same photo yields only a login-gated URL.
+def ImageFromClipboard() -> Image.Image|None:
+    bmp=None
+    if wx.TheClipboard.Open():
+        try:
+            if wx.TheClipboard.IsSupported(wx.DataFormat(wx.DF_BITMAP)):
+                obj=wx.BitmapDataObject()
+                if wx.TheClipboard.GetData(obj):
+                    bmp=obj.GetBitmap()
+        finally:
+            wx.TheClipboard.Close()
+    if bmp is None or not bmp.IsOk():
+        return None
+    return BitmapToImage(bmp)
 
 
 def FlattenToRGB(im: Image.Image) -> Image.Image:
@@ -626,6 +648,7 @@ class PhotoSmallifyFrame(wx.Frame):
         fileMenu=wx.Menu()
         miOpen=fileMenu.Append(wx.ID_OPEN, "&Open...\tCtrl+O")
         miSave=fileMenu.Append(wx.ID_SAVE, "&Save\tCtrl+S")
+        miPaste=fileMenu.Append(wx.ID_PASTE, "&Paste image\tCtrl+V")
         fileMenu.AppendSeparator()
         miExit=fileMenu.Append(wx.ID_EXIT, "E&xit")
         menuBar=wx.MenuBar()
@@ -681,6 +704,7 @@ class PhotoSmallifyFrame(wx.Frame):
 
         self.Bind(wx.EVT_MENU, self.OnOpen, miOpen)
         self.Bind(wx.EVT_MENU, self.OnSave, miSave)
+        self.Bind(wx.EVT_MENU, self.OnPaste, miPaste)
         self.Bind(wx.EVT_MENU, lambda event: self.Close(), miExit)
         self.rbSmallify.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
         self.rbObfuscate.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
@@ -809,17 +833,32 @@ class PhotoSmallifyFrame(wx.Frame):
             return None
 
 
-    # Put a dropped (file-less) image up on its own.  It has no original to sit a copy beside, so it
-    # is not part of the queue: saving it (Save, Next or Save As) will ask where to put the copy.
-    def ShowDroppedImage(self, im: Image.Image) -> None:
+    # Put a file-less image (dragged in from a browser, or pasted from the clipboard) up on its own.
+    # It has no original to sit a copy beside, so it is not part of the queue: saving it (Save, Next
+    # or Save As) will ask where to put the copy.
+    def ShowDroppedImage(self, im: Image.Image, what: str="Dropped") -> None:
         self.Queue=[]
         self.QueueIndex=-1
         self.Processed=0
         self.PhotoPath=""
         self.Photo.SetImage(im)
-        self.SetTitle("PhotoSmallify - (dropped image)")
-        self.SetStatusText(f"Dropped image: {im.size[0]} x {im.size[1]} -- Save to put a copy where you choose")
+        self.SetTitle(f"PhotoSmallify - ({what.lower()} image)")
+        self.SetStatusText(f"{what} image: {im.size[0]} x {im.size[1]} -- Save to put a copy where you choose")
         self.Photo.SetFocus()
+
+
+    # Paste (Ctrl+V): bring in an image from the clipboard.  This is how to get a Google Photos (or
+    # other) photo in -- "Copy image" in the browser rasterises it even when a drag will not.  With
+    # the cursor in the size box, Ctrl+V pastes text there as usual instead.
+    def OnPaste(self, event) -> None:
+        if self.FindFocus() is self.tLongestSide:
+            self.tLongestSide.Paste()
+            return
+        im=ImageFromClipboard()
+        if im is None:
+            self.SetStatusText("There is no image on the clipboard to paste")
+            return
+        self.ShowDroppedImage(im, "Pasted")
 
 
     # A file-less image (dragged in from a browser) is up and waiting to be saved.

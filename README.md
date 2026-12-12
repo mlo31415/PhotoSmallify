@@ -5,10 +5,15 @@ scrubbed clean for anonymous sharing.
 
 ## Using it
 
-1. Load a photo with **File/Open** (Ctrl-O), by dropping a file on the window, or by dragging an
-   image straight out of a browser window.  It is shown scaled to fit, turned the right way up if
-   the camera was on its side.  A browser image has no file of its own, so saving it asks where the
-   copy should go (Delete or Skip just lets it go).
+1. Load a photo with **File/Open** (Ctrl-O), by dropping a file on the window, by dragging an image
+   out of a browser window, or by copying an image in the browser and pasting it with **Ctrl+V**.
+   It is shown scaled to fit, turned the right way up if the camera was on its side.  A dragged or
+   pasted image has no file of its own, so saving it asks where the copy should go (Delete or Skip
+   just lets it go).
+
+   Paste is the way to bring in a photo the browser won't let you *drag* — one from **Google
+   Photos**, for instance, offers a drag only a login-gated link, but **Copy image** rasterises the
+   photo onto the clipboard, and Ctrl+V then brings it in.
 2. Optionally, drag out a red rectangle on the photo to say what is to be kept.  Its sides
    and corners can be dragged to adjust it, and dragging inside it moves it.  Dragging
    elsewhere on the photo draws a new one; Esc or a right-click clears it.
