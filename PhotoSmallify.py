@@ -498,6 +498,7 @@ class PhotoSmallifyFrame(wx.Frame):
         self.rbSmallify=wx.RadioButton(panel, label="Just Smallify", style=wx.RB_GROUP)
         self.rbObfuscate=wx.RadioButton(panel, label="Obfuscate")
         mode.Add(self.rbSmallify)
+        mode.Add(0, self.rbSmallify.GetBestSize().height//2)     # 50% more gap than the flush pitch
         mode.Add(self.rbObfuscate)
         top.Add(mode, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
         self.bDelete=wx.Button(panel, label="Delete")
