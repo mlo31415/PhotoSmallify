@@ -412,12 +412,13 @@ class PhotoPanel(wx.Panel):
         elif len(hit) > 0:
             self.Rectangle=self.Ordered(self.Rectangle)
             self.Dragging=hit
-        elif self.IsOnImage(sx, sy):
+        else:
+            # Anywhere else -- on the photo or in the margin around it -- starts a new box.  The
+            # start and end points are held to the photo's edges by ToImage, so a drag may begin
+            # and end out in the margin and the box simply reaches the edge there.
             self.Rectangle=[x, y, x, y]
             self.Dragging="new"
             self.Refresh()
-        else:
-            return
 
         self.CaptureMouse()
 
