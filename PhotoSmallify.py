@@ -492,13 +492,20 @@ class PhotoSmallifyFrame(wx.Frame):
         top.Add(self.tLongestSide, 0, wx.ALIGN_CENTER_VERTICAL)
         top.Add(wx.StaticText(panel, label="pixels"), 0, wx.ALIGN_CENTER_VERTICAL|wx.LEFT, 5)
 
-        # The mode toggle and Delete sit at the right-hand end of the row.
+        # The mode radio pair (stacked) and Delete sit at the right-hand end of the row.
         top.AddStretchSpacer()
-        self.bMode=wx.ToggleButton(panel, label="Just Smallify")
-        top.Add(self.bMode, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
+        mode=wx.BoxSizer(wx.VERTICAL)
+        self.rbSmallify=wx.RadioButton(panel, label="Just Smallify", style=wx.RB_GROUP)
+        self.rbObfuscate=wx.RadioButton(panel, label="Obfuscate")
+        mode.Add(self.rbSmallify)
+        mode.Add(self.rbObfuscate)
+        top.Add(mode, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
         self.bDelete=wx.Button(panel, label="Delete")
         top.Add(self.bDelete, 0, wx.ALIGN_CENTER_VERTICAL)
 
+        # Make the control row about twice a single line tall (a 0-width spacer sets the height;
+        # everything else is centred vertically within it).
+        top.Insert(0, 0, self.bDelete.GetBestSize().height*2)
         sizer.Add(top, 0, wx.EXPAND|wx.ALL, 5)
 
         self.Photo=PhotoPanel(panel)
@@ -514,7 +521,8 @@ class PhotoSmallifyFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self.OnOpen, miOpen)
         self.Bind(wx.EVT_MENU, self.OnSave, miSave)
         self.Bind(wx.EVT_MENU, lambda event: self.Close(), miExit)
-        self.bMode.Bind(wx.EVT_TOGGLEBUTTON, self.OnToggleMode)
+        self.rbSmallify.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
+        self.rbObfuscate.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
         self.bDelete.Bind(wx.EVT_BUTTON, self.OnDelete)
         self.Bind(wx.EVT_CHAR_HOOK, self.OnCharHook)
         self.Bind(wx.EVT_CLOSE, self.OnClose)
@@ -593,11 +601,10 @@ class PhotoSmallifyFrame(wx.Frame):
         self.SetStatusText(f"Saved {os.path.basename(smallPath)}: {small.size[0]} x {small.size[1]}")
 
 
-    # The mode toggle: "Just Smallify" (the normal behaviour) or "Obfuscate".  For now it only
-    # flips the flag and its own label; Save does not yet do anything different in Obfuscate mode.
-    def OnToggleMode(self, event) -> None:
-        self.Obfuscate=self.bMode.GetValue()
-        self.bMode.SetLabel("Obfuscate" if self.Obfuscate else "Just Smallify")
+    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".  For now it
+    # only sets the flag; Save does not yet do anything different in Obfuscate mode.
+    def OnModeChange(self, event) -> None:
+        self.Obfuscate=self.rbObfuscate.GetValue()
 
 
     # Move the loaded original to the Recycle Bin (recoverable) and empty the window, after
