@@ -57,7 +57,7 @@ import urllib.request
 from io import BytesIO
 
 import wx
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 from send2trash import send2trash
 
 StateFileName="PhotoSmallify state.json"
@@ -293,8 +293,12 @@ class PhotoSmallifyDropTarget(wx.DropTarget):
         self.FileObj=wx.FileDataObject()
         self.BitmapObj=wx.BitmapDataObject()
         self.TextObj=wx.TextDataObject()
-        self.Composite.Add(self.FileObj, True)      # files are the preferred form when offered
-        self.Composite.Add(self.BitmapObj)
+        # A browser offers an image both as a bitmap and as its URL.  Prefer the bitmap: it is the
+        # actual pixels, so it needs no fetch and no login -- where fetching the URL would fail on a
+        # signed-in gallery.  (A file drag offers only the file, so it is still used when that is all
+        # there is.)  Text is the last resort, for when only a URL comes across.
+        self.Composite.Add(self.BitmapObj, True)
+        self.Composite.Add(self.FileObj)
         self.Composite.Add(self.TextObj)
         self.SetDataObject(self.Composite)
 
@@ -781,6 +785,9 @@ class PhotoSmallifyFrame(wx.Frame):
                 self.SetStatusText("That image is too big to fetch")
                 return None
             return LoadImageFromBytes(data)
+        except UnidentifiedImageError:
+            self.SetStatusText("That link didn't point straight at an image (a signed-in gallery often won't let one through)")
+            return None
         except Exception as e:
             self.SetStatusText(f"Could not fetch the dropped image: {e}")
             return None
