@@ -9,6 +9,10 @@ saved -- the right way up, as its EXIF orientation says it should be.  If severa
 dropped at once only the first is loaded.  Loading a photo replaces whatever photo was there:
 the original file is never changed, so nothing can be lost by it.
 
+An image can also be dragged straight in from a browser window.  As it has no file of its own,
+there is nothing to sit a copy beside, so saving it (Save, Next or Save As) asks where the copy
+should go; Delete or Skip simply lets it go.
+
 A red rectangle may be drawn on the photo with the mouse to say what is to be kept.  Drawing
 one is optional.  Once drawn, its sides and corners can be dragged to adjust it, and dragging
 inside it moves the whole rectangle.  Dragging anywhere else on the photo draws a new one in
@@ -44,10 +48,13 @@ by writing the copy out to a temporary PNG and reading it back before saving the
 of the automatic " (small).jpg" name it asks (via "Save As") where to put each copy.
 """
 
+import base64
 import json
 import os
 import sys
 import tempfile
+import urllib.request
+from io import BytesIO
 
 import wx
 from PIL import Image, ImageOps
@@ -64,6 +71,10 @@ JpegQuality=90
 # How much Obfuscate trims off each of the four edges (a fraction of the width or height), before
 # the copy is smallified, so the result is not a pixel-exact crop of the original.
 ObfuscateTrimFraction=0.03
+
+# An image dragged in from a browser as a URL is fetched; this caps how much will be pulled down,
+# so a stray link cannot drag in something enormous.
+MaxDownloadBytes=50*1024*1024
 
 # The file types which can be opened.
 OpenWildcard="Images (*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp)|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp|All files (*.*)|*.*"
@@ -140,19 +151,17 @@ def WriteState(state: dict) -> None:
         pass        # Losing the window position is not worth bothering the user about
 
 
-# Read a photo, turned the right way up as its EXIF orientation says, and with any
-# transparency put on a white background (which is what the JPEG it ends up as will show).
-# The photo's own metadata -- the EXIF (camera, date, GPS), minus the now-applied orientation tag
-# and the embedded thumbnail, and the colour profile -- is carried on the returned image's .info so
-# that a Just-Smallify copy keeps it; crop and resize both pass .info along, so it survives Smallify.
-# Obfuscate is where it is thrown away, in SaveAsCleanJpeg.
-def LoadImage(path: str) -> Image.Image:
-    with Image.open(path) as im:
-        im.load()
-        im=ImageOps.exif_transpose(im)      # upright; exif_transpose drops the orientation tag
-        exif=im.getexif()
-        exifBytes=exif.tobytes() if len(exif) else None     # re-serialised, so without the thumbnail
-        icc=im.info.get("icc_profile")
+# Turn an opened photo the right way up as its EXIF orientation says, put any transparency on a
+# white background (which is what the JPEG it ends up as will show), and carry its own metadata --
+# the EXIF (camera, date, GPS), minus the now-applied orientation tag and the embedded thumbnail,
+# and the colour profile -- on the returned image's .info, so that a Just-Smallify copy keeps it.
+# Crop and resize both pass .info along, so it survives Smallify.  Obfuscate throws it away, in
+# SaveAsCleanJpeg.
+def ProcessLoaded(im: Image.Image) -> Image.Image:
+    im=ImageOps.exif_transpose(im)      # upright; exif_transpose drops the orientation tag
+    exif=im.getexif()
+    exifBytes=exif.tobytes() if len(exif) else None     # re-serialised, so without the thumbnail
+    icc=im.info.get("icc_profile")
     flat=FlattenToRGB(im)       # may hand back the original EXIF/profile untouched, so set both afresh
     if exifBytes is not None:
         flat.info["exif"]=exifBytes
@@ -163,6 +172,32 @@ def LoadImage(path: str) -> Image.Image:
     else:
         flat.info.pop("icc_profile", None)
     return flat
+
+
+def LoadImage(path: str) -> Image.Image:
+    with Image.open(path) as im:
+        im.load()
+        return ProcessLoaded(im)
+
+
+# Read a photo from the raw bytes of a file (a URL or a data: URL dragged in from a browser).
+def LoadImageFromBytes(data: bytes) -> Image.Image:
+    with Image.open(BytesIO(data)) as im:
+        im.load()
+        return ProcessLoaded(im)
+
+
+# Turn a wx.Bitmap (an image dragged in from a browser as a bitmap, which carries no metadata) into
+# a PIL image on a white background.
+def BitmapToImage(bmp: wx.Bitmap) -> Image.Image|None:
+    img=bmp.ConvertToImage()
+    if not img.IsOk():
+        return None
+    size=(img.GetWidth(), img.GetHeight())
+    pil=Image.frombytes("RGB", size, bytes(img.GetData()))
+    if img.HasAlpha():
+        pil.putalpha(Image.frombytes("L", size, bytes(img.GetAlpha())))
+    return FlattenToRGB(pil)
 
 
 def FlattenToRGB(im: Image.Image) -> Image.Image:
@@ -246,18 +281,39 @@ def SmallName(path: str) -> str:
     return os.path.splitext(path)[0]+" (small).jpg"
 
 
-# Accepts a photo dropped on the window and hands it to the frame.
-class PhotoSmallifyDropTarget(wx.FileDropTarget):
+# Accepts a photo dropped on the window and hands it to the frame.  As well as files (dropped from
+# Explorer), it takes an image dragged straight out of a browser window, which arrives not as a file
+# but as a bitmap or, failing that, as the image's URL -- so a FileDropTarget alone would refuse it
+# with the no-drop cursor.
+class PhotoSmallifyDropTarget(wx.DropTarget):
     def __init__(self, frame: "PhotoSmallifyFrame") -> None:
-        wx.FileDropTarget.__init__(self)
+        wx.DropTarget.__init__(self)
         self.Frame=frame
+        self.Composite=wx.DataObjectComposite()
+        self.FileObj=wx.FileDataObject()
+        self.BitmapObj=wx.BitmapDataObject()
+        self.TextObj=wx.TextDataObject()
+        self.Composite.Add(self.FileObj, True)      # files are the preferred form when offered
+        self.Composite.Add(self.BitmapObj)
+        self.Composite.Add(self.TextObj)
+        self.SetDataObject(self.Composite)
 
-    def OnDropFiles(self, x, y, filenames) -> bool:
-        if len(filenames) == 0:
-            return False
-        # Not handled inside the drop, so Explorer is not left waiting on a message box.
-        wx.CallAfter(self.Frame.PhotosDropped, list(filenames))
-        return True
+    def OnData(self, x, y, defResult):
+        if not self.GetData():
+            return wx.DragNone
+        # Not handled inside the drop itself, so the source app is not left waiting on us.
+        fmt=self.Composite.GetReceivedFormat().GetType()
+        if fmt == wx.DF_FILENAME:
+            names=self.FileObj.GetFilenames()
+            if names:
+                wx.CallAfter(self.Frame.PhotosDropped, list(names))
+        elif fmt in (wx.DF_BITMAP, wx.DF_DIB):
+            bmp=self.BitmapObj.GetBitmap()
+            if bmp.IsOk():
+                wx.CallAfter(self.Frame.BitmapDropped, bmp)
+        elif fmt in (wx.DF_TEXT, wx.DF_UNICODETEXT):
+            wx.CallAfter(self.Frame.TextDropped, self.TextObj.GetText())
+        return defResult
 
 
 # The panel the photo is shown in, and the red rectangle drawn on it.
@@ -688,6 +744,96 @@ class PhotoSmallifyFrame(wx.Frame):
             self.SetStatusText(f"{len(paths)} photos dropped")
 
 
+    # An image dragged in from a browser as a bitmap: no file, no metadata.  Show it on its own.
+    def BitmapDropped(self, bmp: wx.Bitmap) -> None:
+        im=BitmapToImage(bmp)
+        if im is None:
+            self.SetStatusText("Could not read the dropped image")
+            return
+        self.ShowDroppedImage(im)
+
+
+    # An image dragged in from a browser as text (its URL, or a data: URL): fetch and show it.
+    def TextDropped(self, text: str) -> None:
+        url=text.strip().splitlines()[0].strip() if text.strip() else ""
+        im=self.ImageFromUrl(url)       # sets a status line itself if it cannot
+        if im is not None:
+            self.ShowDroppedImage(im)
+
+
+    # Fetch a dropped URL (http/https or a base64 data: URL) and read it as an image, or return None
+    # (having said why in the status bar).
+    def ImageFromUrl(self, url: str) -> Image.Image|None:
+        try:
+            if url.startswith("data:"):
+                header, _, rest=url.partition(",")
+                if ";base64" not in header:
+                    self.SetStatusText("That dropped data isn't an image I can read")
+                    return None
+                return LoadImageFromBytes(base64.b64decode(rest))
+            if not (url.startswith("http://") or url.startswith("https://")):
+                self.SetStatusText("The dropped text isn't an image URL")
+                return None
+            request=urllib.request.Request(url, headers={"User-Agent": "PhotoSmallify"})
+            with urllib.request.urlopen(request, timeout=10) as response:
+                data=response.read(MaxDownloadBytes+1)
+            if len(data) > MaxDownloadBytes:
+                self.SetStatusText("That image is too big to fetch")
+                return None
+            return LoadImageFromBytes(data)
+        except Exception as e:
+            self.SetStatusText(f"Could not fetch the dropped image: {e}")
+            return None
+
+
+    # Put a dropped (file-less) image up on its own.  It has no original to sit a copy beside, so it
+    # is not part of the queue: saving it (Save, Next or Save As) will ask where to put the copy.
+    def ShowDroppedImage(self, im: Image.Image) -> None:
+        self.Queue=[]
+        self.QueueIndex=-1
+        self.Processed=0
+        self.PhotoPath=""
+        self.Photo.SetImage(im)
+        self.SetTitle("PhotoSmallify - (dropped image)")
+        self.SetStatusText(f"Dropped image: {im.size[0]} x {im.size[1]} -- Save to put a copy where you choose")
+        self.Photo.SetFocus()
+
+
+    # A file-less image (dragged in from a browser) is up and waiting to be saved.
+    def IsDroppedImage(self) -> bool:
+        return self.Photo.Image is not None and self.PhotoPath == "" and not self.Queue
+
+
+    # Make the small (or, in Obfuscate mode, obfuscated) copy of a dropped image.  There is no
+    # original to sit it beside, so ask where to put it.
+    def SaveDroppedImage(self) -> None:
+        longestSide=self.LongestSide()
+        if longestSide is None:
+            return
+        default=os.path.join(self.State.get("Folder", ""), "image (small).jpg")
+        with wx.FileDialog(self, "Save the small copy as", defaultDir=os.path.dirname(default),
+                           defaultFile=os.path.basename(default), wildcard="JPEG (*.jpg)|*.jpg",
+                           style=wx.FD_SAVE|wx.FD_OVERWRITE_PROMPT) as dlg:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            outPath=dlg.GetPath()
+        try:
+            box=self.Photo.CropBox()
+            if self.Obfuscate:
+                SaveAsCleanJpeg(Obfuscated(self.Photo.Image, box, longestSide), outPath)
+            else:
+                SaveSmallJpeg(Smallify(self.Photo.Image, box, longestSide), outPath)
+        except Exception as e:
+            wx.MessageBox(f"Unable to save {os.path.basename(outPath)}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+            return
+        self.State["Folder"]=os.path.dirname(outPath)
+        self.Processed+=1
+        self.PhotoPath=""
+        self.Photo.SetImage(None)
+        self.SetTitle("PhotoSmallify")
+        self.SetStatusText(f"Saved {os.path.basename(outPath)}")
+
+
     # Show the queued photo QueueIndex now points at, or -- when it has run off the end -- empty
     # the window and reset.
     def ShowQueueCurrent(self) -> None:
@@ -773,6 +919,9 @@ class PhotoSmallifyFrame(wx.Frame):
     def OnSave(self, event) -> None:
         if self.Photo.Image is None:
             return
+        if self.IsDroppedImage():       # no original to sit a copy beside -- ask where to put it
+            self.SaveDroppedImage()
+            return
 
         longestSide=self.LongestSide()
         if longestSide is None:
@@ -812,13 +961,30 @@ class PhotoSmallifyFrame(wx.Frame):
     def OnNext(self, event) -> None:
         if not self.bNext.IsEnabled():     # Greyed out in Obfuscate mode (Right-arrow included)
             return
+        if self.IsDroppedImage():
+            self.SaveDroppedImage()
+            return
         self.StepQueue(process=True, delete=False)
 
     def OnSkip(self, event) -> None:
+        if self.IsDroppedImage():
+            self.DiscardDropped()
+            return
         self.StepQueue(process=False, delete=False)
 
     def OnDelete(self, event) -> None:
+        if self.IsDroppedImage():          # no original file to recycle; just let it go
+            self.DiscardDropped()
+            return
         self.StepQueue(process=False, delete=True)
+
+
+    # Let a dropped (file-less) image go without saving it.
+    def DiscardDropped(self) -> None:
+        self.PhotoPath=""
+        self.Photo.SetImage(None)
+        self.SetTitle("PhotoSmallify")
+        self.SetStatusText("Discarded the dropped image")
 
 
     # Process Batch (Just Smallify only): make a small copy of the photos not yet stepped over --
@@ -827,6 +993,9 @@ class PhotoSmallifyFrame(wx.Frame):
     def OnProcessBatch(self, event) -> None:
         if self.Obfuscate:          # The same button reads "Save As..." in Obfuscate mode
             self.OnSaveAs(event)
+            return
+        if self.IsDroppedImage():   # a single file-less image is its own "batch"
+            self.SaveDroppedImage()
             return
         rest=self.Queue[max(self.QueueIndex, 0):]
         if len(rest) == 0:
@@ -854,6 +1023,9 @@ class PhotoSmallifyFrame(wx.Frame):
     # a name the user chooses, then move on to the next photo in the queue.
     def OnSaveAs(self, event) -> None:
         if self.Photo.Image is None:
+            return
+        if self.IsDroppedImage():       # file-less: SaveDroppedImage asks where to put the copy
+            self.SaveDroppedImage()
             return
         path=self.Queue[self.QueueIndex] if 0 <= self.QueueIndex < len(self.Queue) else self.PhotoPath
 

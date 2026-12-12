@@ -5,8 +5,10 @@ scrubbed clean for anonymous sharing.
 
 ## Using it
 
-1. Load a photo with **File/Open** (Ctrl-O) or by dropping it on the window.  It is shown
-   scaled to fit, turned the right way up if the camera was on its side.
+1. Load a photo with **File/Open** (Ctrl-O), by dropping a file on the window, or by dragging an
+   image straight out of a browser window.  It is shown scaled to fit, turned the right way up if
+   the camera was on its side.  A browser image has no file of its own, so saving it asks where the
+   copy should go (Delete or Skip just lets it go).
 2. Optionally, drag out a red rectangle on the photo to say what is to be kept.  Its sides
    and corners can be dragged to adjust it, and dragging inside it moves it.  Dragging
    elsewhere on the photo draws a new one; Esc or a right-click clears it.
