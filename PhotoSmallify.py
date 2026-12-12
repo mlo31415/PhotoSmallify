@@ -492,15 +492,17 @@ class PhotoSmallifyFrame(wx.Frame):
         top.Add(self.tLongestSide, 0, wx.ALIGN_CENTER_VERTICAL)
         top.Add(wx.StaticText(panel, label="pixels"), 0, wx.ALIGN_CENTER_VERTICAL|wx.LEFT, 5)
 
-        # The mode radio pair (stacked) and Delete sit at the right-hand end of the row.
-        top.AddStretchSpacer()
+        # The mode radio pair (stacked) sits just to the right of the size controls.
         mode=wx.BoxSizer(wx.VERTICAL)
         self.rbSmallify=wx.RadioButton(panel, label="Just Smallify", style=wx.RB_GROUP)
         self.rbObfuscate=wx.RadioButton(panel, label="Obfuscate")
         mode.Add(self.rbSmallify)
         mode.Add(0, self.rbSmallify.GetBestSize().height//2)     # 50% more gap than the flush pitch
         mode.Add(self.rbObfuscate)
-        top.Add(mode, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
+        top.Add(mode, 0, wx.ALIGN_CENTER_VERTICAL|wx.LEFT, 15)
+
+        # Delete and Exit sit at the right-hand end of the row.
+        top.AddStretchSpacer()
         self.bDelete=wx.Button(panel, label="Delete")
         top.Add(self.bDelete, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
         self.bExit=wx.Button(panel, label="Exit")
