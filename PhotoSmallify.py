@@ -502,7 +502,9 @@ class PhotoSmallifyFrame(wx.Frame):
         mode.Add(self.rbObfuscate)
         top.Add(mode, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
         self.bDelete=wx.Button(panel, label="Delete")
-        top.Add(self.bDelete, 0, wx.ALIGN_CENTER_VERTICAL)
+        top.Add(self.bDelete, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
+        self.bExit=wx.Button(panel, label="Exit")
+        top.Add(self.bExit, 0, wx.ALIGN_CENTER_VERTICAL)
 
         # Make the control row about twice a single line tall (a 0-width spacer sets the height;
         # everything else is centred vertically within it).
@@ -525,6 +527,7 @@ class PhotoSmallifyFrame(wx.Frame):
         self.rbSmallify.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
         self.rbObfuscate.Bind(wx.EVT_RADIOBUTTON, self.OnModeChange)
         self.bDelete.Bind(wx.EVT_BUTTON, self.OnDelete)
+        self.bExit.Bind(wx.EVT_BUTTON, lambda event: self.Close())
         self.Bind(wx.EVT_CHAR_HOOK, self.OnCharHook)
         self.Bind(wx.EVT_CLOSE, self.OnClose)
 
