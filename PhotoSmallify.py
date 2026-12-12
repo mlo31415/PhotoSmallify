@@ -290,15 +290,18 @@ class PhotoSmallifyDropTarget(wx.DropTarget):
         wx.DropTarget.__init__(self)
         self.Frame=frame
         self.Composite=wx.DataObjectComposite()
+        self.DibObj=wx.CustomDataObject(wx.DataFormat(wx.DF_DIB))
         self.FileObj=wx.FileDataObject()
         self.BitmapObj=wx.BitmapDataObject()
         self.TextObj=wx.TextDataObject()
-        # A browser offers an image both as a bitmap and as its URL.  Prefer the bitmap: it is the
-        # actual pixels, so it needs no fetch and no login -- where fetching the URL would fail on a
-        # signed-in gallery.  (A file drag offers only the file, so it is still used when that is all
-        # there is.)  Text is the last resort, for when only a URL comes across.
-        self.Composite.Add(self.BitmapObj, True)
+        # A browser offers an image both as its pixels and as its URL.  Prefer the pixels: they need
+        # no fetch and no login, where fetching the URL would fail on a signed-in gallery.  The pixels
+        # come across as a Windows DIB (CF_DIB) -- which wx.BitmapDataObject does NOT advertise, so it
+        # has to be grabbed explicitly with a CustomDataObject.  (A file drag offers only the file, so
+        # that is still used when it is all there is.)  Text (the URL) is the last resort.
+        self.Composite.Add(self.DibObj, True)
         self.Composite.Add(self.FileObj)
+        self.Composite.Add(self.BitmapObj)
         self.Composite.Add(self.TextObj)
         self.SetDataObject(self.Composite)
 
@@ -307,11 +310,13 @@ class PhotoSmallifyDropTarget(wx.DropTarget):
             return wx.DragNone
         # Not handled inside the drop itself, so the source app is not left waiting on us.
         fmt=self.Composite.GetReceivedFormat().GetType()
-        if fmt == wx.DF_FILENAME:
+        if fmt == wx.DF_DIB:
+            wx.CallAfter(self.Frame.BytesDropped, bytes(self.DibObj.GetData()))
+        elif fmt == wx.DF_FILENAME:
             names=self.FileObj.GetFilenames()
             if names:
                 wx.CallAfter(self.Frame.PhotosDropped, list(names))
-        elif fmt in (wx.DF_BITMAP, wx.DF_DIB):
+        elif fmt == wx.DF_BITMAP:
             bmp=self.BitmapObj.GetBitmap()
             if bmp.IsOk():
                 wx.CallAfter(self.Frame.BitmapDropped, bmp)
@@ -748,7 +753,18 @@ class PhotoSmallifyFrame(wx.Frame):
             self.SetStatusText(f"{len(paths)} photos dropped")
 
 
-    # An image dragged in from a browser as a bitmap: no file, no metadata.  Show it on its own.
+    # An image dragged in from a browser as pixels (a Windows DIB): no file.  PIL reads a raw DIB
+    # directly.  It carries no metadata of its own.  Show it on its own.
+    def BytesDropped(self, data: bytes) -> None:
+        try:
+            im=LoadImageFromBytes(data)
+        except Exception:
+            self.SetStatusText("Could not read the dropped image")
+            return
+        self.ShowDroppedImage(im)
+
+
+    # An image dragged in as a wx bitmap (CF_BITMAP, the fallback form): no file, no metadata.
     def BitmapDropped(self, bmp: wx.Bitmap) -> None:
         im=BitmapToImage(bmp)
         if im is None:
