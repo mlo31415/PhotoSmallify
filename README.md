@@ -1,6 +1,7 @@
 # PhotoSmallify
 
-Makes a small, metadata-free JPEG copy of a photo, optionally cropped.
+Makes a small JPEG copy of a photo, optionally cropped -- keeping the photo's own details, or
+scrubbed clean for anonymous sharing.
 
 ## Using it
 
@@ -17,11 +18,18 @@ Makes a small, metadata-free JPEG copy of a photo, optionally cropped.
 
 If the `(small)` file already exists you are asked before it is replaced.
 
-## Metadata
+## Just Smallify vs Obfuscate
 
-The copy is written to a temporary PNG with Pillow's metadata emptied, read back, and saved
-as a JPEG, so no EXIF, GPS position, camera details or colour profile survive.  Transparent
-images are put on a white background.
+The mode radio pair chooses what a save does.  Transparent images are put on a white background
+either way.
+
+- **Just Smallify** (the default) keeps the photo's metadata in the copy -- the camera details,
+  the date, the GPS position, the colour profile -- except that the photo is turned the right way
+  up for good (no orientation tag) and the small embedded thumbnail is dropped.
+- **Obfuscate** is for sharing a photo without giving away where or when it was taken.  It trims a
+  little off every edge (so the copy is not a pixel-exact crop) and then scrubs out all metadata by
+  writing the copy to a temporary PNG and reading it back before saving the JPEG.  It works one
+  photo at a time and asks (via **Save As**) where to put each copy.
 
 ## Requirements
 

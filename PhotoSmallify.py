@@ -22,9 +22,9 @@ File/Save (Ctrl-S) then makes the small copy:
       this one save and the box is then emptied, so the next save is back to 500.  A photo
       already that small or smaller is left at its own size: nothing is ever enlarged.
     * A transparent image is put on a white background, JPEG having no transparency.
-    * It is written to a temporary PNG which is then read back and saved as a JPEG, so that
-      none of the original's metadata (EXIF, GPS position, camera details, colour profile)
-      finds its way into the copy.
+    * The original's metadata -- the camera details, the date, the GPS position, the colour
+      profile -- is carried into the copy, except that the photo is turned the right way up for
+      good (so no orientation tag is kept) and the small embedded thumbnail is dropped.
 
 The copy is saved beside the original, under the original's name with " (small)" added and
 a .jpg extension: "Worldcon 1939.png" becomes "Worldcon 1939 (small).jpg".  If that file is
@@ -37,9 +37,11 @@ stored position no longer sit on a screen (a monitor unplugged, say), the window
 and if need be shrunk -- back onto a visible display at start-up.
 
 The mode radio pair chooses what a save does.  "Just Smallify" is the normal behaviour above.
-"Obfuscate" works one photo at a time: it does everything Smallify does but first trims a little
-off all four edges, so the copy is not a pixel-exact crop of the original, and instead of the
-automatic " (small).jpg" name it asks (via "Save As") where to put each copy.
+"Obfuscate" works one photo at a time and is for sharing a photo without giving away where or
+when it was taken: it does everything Smallify does but first trims a little off all four edges
+(so the copy is not a pixel-exact crop of the original) and then strips every scrap of metadata,
+by writing the copy out to a temporary PNG and reading it back before saving the JPEG.  Instead
+of the automatic " (small).jpg" name it asks (via "Save As") where to put each copy.
 """
 
 import json
@@ -140,11 +142,27 @@ def WriteState(state: dict) -> None:
 
 # Read a photo, turned the right way up as its EXIF orientation says, and with any
 # transparency put on a white background (which is what the JPEG it ends up as will show).
+# The photo's own metadata -- the EXIF (camera, date, GPS), minus the now-applied orientation tag
+# and the embedded thumbnail, and the colour profile -- is carried on the returned image's .info so
+# that a Just-Smallify copy keeps it; crop and resize both pass .info along, so it survives Smallify.
+# Obfuscate is where it is thrown away, in SaveAsCleanJpeg.
 def LoadImage(path: str) -> Image.Image:
     with Image.open(path) as im:
         im.load()
-        im=ImageOps.exif_transpose(im)
-    return FlattenToRGB(im)
+        im=ImageOps.exif_transpose(im)      # upright; exif_transpose drops the orientation tag
+        exif=im.getexif()
+        exifBytes=exif.tobytes() if len(exif) else None     # re-serialised, so without the thumbnail
+        icc=im.info.get("icc_profile")
+    flat=FlattenToRGB(im)       # may hand back the original EXIF/profile untouched, so set both afresh
+    if exifBytes is not None:
+        flat.info["exif"]=exifBytes
+    else:
+        flat.info.pop("exif", None)
+    if icc is not None:
+        flat.info["icc_profile"]=icc
+    else:
+        flat.info.pop("icc_profile", None)
+    return flat
 
 
 def FlattenToRGB(im: Image.Image) -> Image.Image:
@@ -191,9 +209,21 @@ def Obfuscated(im: Image.Image, box: tuple[int, int, int, int]|None, longestSide
     return Smallify(im, None, longestSide)
 
 
+# Save the image as a JPEG, keeping the metadata it carries (the EXIF and colour profile LoadImage
+# put on its .info).  This is the Just-Smallify save: the copy keeps the camera's details.
+def SaveSmallJpeg(im: Image.Image, path: str) -> None:
+    kwargs={"quality": JpegQuality}
+    if im.info.get("exif"):
+        kwargs["exif"]=im.info["exif"]
+    if im.info.get("icc_profile"):
+        kwargs["icc_profile"]=im.info["icc_profile"]
+    im.save(path, "JPEG", **kwargs)
+
+
 # Save the image as a JPEG by way of a temporary PNG, read back in, so that nothing of the
 # original's metadata survives into the JPEG.  The image's own info (where Pillow keeps the
-# EXIF, the colour profile and the rest) is emptied first so that the PNG is clean too.
+# EXIF, the colour profile and the rest) is emptied first so that the PNG is clean too.  This is
+# the Obfuscate save: metadata is discarded here, not in LoadImage.
 def SaveAsCleanJpeg(im: Image.Image, path: str) -> None:
     fd, tempPath=tempfile.mkstemp(prefix="PhotoSmallify ", suffix=".png")
     os.close(fd)
@@ -704,7 +734,7 @@ class PhotoSmallifyFrame(wx.Frame):
     # with " (small)" added.  Returns "" on success, or a short error line.
     def MakeSmallCopy(self, path: str, box, longestSide: int) -> str:
         try:
-            SaveAsCleanJpeg(Smallify(LoadImage(path), box, longestSide), SmallName(path))
+            SaveSmallJpeg(Smallify(LoadImage(path), box, longestSide), SmallName(path))
             return ""
         except Exception as e:
             return f"{os.path.basename(path)}: {e}"
@@ -756,7 +786,7 @@ class PhotoSmallifyFrame(wx.Frame):
 
         try:
             small=Smallify(self.Photo.Image, self.Photo.CropBox(), longestSide)
-            SaveAsCleanJpeg(small, smallPath)
+            SaveSmallJpeg(small, smallPath)
         except Exception as e:
             wx.MessageBox(f"Unable to save {os.path.basename(smallPath)}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
             return
