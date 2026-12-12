@@ -42,6 +42,7 @@ import tempfile
 
 import wx
 from PIL import Image, ImageOps
+from send2trash import send2trash
 
 StateFileName="PhotoSmallify state.json"
 
@@ -79,6 +80,27 @@ def ProgramDirectory() -> str:
 
 def StateFilePath() -> str:
     return os.path.join(ProgramDirectory(), StateFileName)
+
+
+# Where a bundled resource (such as the window icon) is.  PyInstaller unpacks the files added
+# with --add-data into a temporary folder it points _MEIPASS at; from source they sit beside
+# this program.
+def ResourcePath(name: str) -> str:
+    base=getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, name)
+
+
+# Put the title-bar/taskbar icon on a window, if the .ico is there.  A missing or bad file is
+# fine: the window just keeps the default icon.
+def SetWindowIcon(win: wx.TopLevelWindow) -> None:
+    path=ResourcePath("PhotoSmallify.ico")
+    if not os.path.exists(path):
+        return
+    nolog=wx.LogNull()      # Don't let wx pop up its own box if the file isn't a valid icon
+    icon=wx.Icon(path, wx.BITMAP_TYPE_ICO)
+    del nolog
+    if icon.IsOk():
+        win.SetIcon(icon)
 
 
 # Read the saved state.  It holds nothing which matters much, so one which is missing or
@@ -445,9 +467,11 @@ class PhotoPanel(wx.Panel):
 class PhotoSmallifyFrame(wx.Frame):
     def __init__(self) -> None:
         wx.Frame.__init__(self, None, title="PhotoSmallify", size=wx.Size(900, 700))
+        SetWindowIcon(self)
 
         self.State=ReadState()
         self.PhotoPath=""
+        self.Obfuscate=False        # The mode toggle; no effect on Save yet
 
         fileMenu=wx.Menu()
         miOpen=fileMenu.Append(wx.ID_OPEN, "&Open...\tCtrl+O")
@@ -467,7 +491,15 @@ class PhotoSmallifyFrame(wx.Frame):
         self.tLongestSide.SetHint(str(DefaultLongestSide))
         top.Add(self.tLongestSide, 0, wx.ALIGN_CENTER_VERTICAL)
         top.Add(wx.StaticText(panel, label="pixels"), 0, wx.ALIGN_CENTER_VERTICAL|wx.LEFT, 5)
-        sizer.Add(top, 0, wx.ALL, 5)
+
+        # The mode toggle and Delete sit at the right-hand end of the row.
+        top.AddStretchSpacer()
+        self.bMode=wx.ToggleButton(panel, label="Just Smallify")
+        top.Add(self.bMode, 0, wx.ALIGN_CENTER_VERTICAL|wx.RIGHT, 5)
+        self.bDelete=wx.Button(panel, label="Delete")
+        top.Add(self.bDelete, 0, wx.ALIGN_CENTER_VERTICAL)
+
+        sizer.Add(top, 0, wx.EXPAND|wx.ALL, 5)
 
         self.Photo=PhotoPanel(panel)
         sizer.Add(self.Photo, 1, wx.EXPAND)
@@ -482,6 +514,8 @@ class PhotoSmallifyFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self.OnOpen, miOpen)
         self.Bind(wx.EVT_MENU, self.OnSave, miSave)
         self.Bind(wx.EVT_MENU, lambda event: self.Close(), miExit)
+        self.bMode.Bind(wx.EVT_TOGGLEBUTTON, self.OnToggleMode)
+        self.bDelete.Bind(wx.EVT_BUTTON, self.OnDelete)
         self.Bind(wx.EVT_CHAR_HOOK, self.OnCharHook)
         self.Bind(wx.EVT_CLOSE, self.OnClose)
 
@@ -557,6 +591,33 @@ class PhotoSmallifyFrame(wx.Frame):
         self.Photo.SetImage(None)
         self.SetTitle("PhotoSmallify")
         self.SetStatusText(f"Saved {os.path.basename(smallPath)}: {small.size[0]} x {small.size[1]}")
+
+
+    # The mode toggle: "Just Smallify" (the normal behaviour) or "Obfuscate".  For now it only
+    # flips the flag and its own label; Save does not yet do anything different in Obfuscate mode.
+    def OnToggleMode(self, event) -> None:
+        self.Obfuscate=self.bMode.GetValue()
+        self.bMode.SetLabel("Obfuscate" if self.Obfuscate else "Just Smallify")
+
+
+    # Move the loaded original to the Recycle Bin (recoverable) and empty the window, after
+    # asking.  The small copy, if one was saved, is left alone.
+    def OnDelete(self, event) -> None:
+        if self.Photo.Image is None:
+            return
+        name=os.path.basename(self.PhotoPath)
+        if wx.MessageBox(f"Move {name} to the Recycle Bin?", "PhotoSmallify",
+                         wx.YES_NO|wx.ICON_QUESTION, self) != wx.YES:
+            return
+        try:
+            send2trash(os.path.abspath(self.PhotoPath))
+        except Exception as e:
+            wx.MessageBox(f"Unable to delete {name}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+            return
+        self.PhotoPath=""
+        self.Photo.SetImage(None)
+        self.SetTitle("PhotoSmallify")
+        self.SetStatusText(f"Moved {name} to the Recycle Bin")
 
 
     # Esc clears the rectangle.  Everything else goes on to wherever it was going.
