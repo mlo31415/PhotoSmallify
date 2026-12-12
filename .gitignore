@@ -14,7 +14,7 @@ dist/
 .idea/
 
 # Runtime / per-user state (window position, last folder)
-PhotoSmallify state.json
+PhotoSmallify State.json
 
 # Working notes
 *.docx

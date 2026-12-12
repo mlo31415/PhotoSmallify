@@ -28,4 +28,4 @@ images are put on a white background.
 Python 3.12, wxPython and Pillow (`pip install -r requirements.txt`).
 
 The window's size and position and the last folder opened from are kept in
-`PhotoSmallify state.json` beside the program.
+`PhotoSmallify State.json` beside the program.

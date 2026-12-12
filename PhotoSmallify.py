@@ -32,7 +32,14 @@ already there the user is asked before it is replaced.  Once saved, the window i
 ready for the next photo.
 
 The window's size and position and the folder last opened from are remembered from one run
-of the program to the next in "PhotoSmallify state.json" alongside this program.
+of the program to the next in "PhotoSmallify State.json" alongside this program.  Should that
+stored position no longer sit on a screen (a monitor unplugged, say), the window is slid --
+and if need be shrunk -- back onto a visible display at start-up.
+
+The mode radio pair chooses what a save does.  "Just Smallify" is the normal behaviour above.
+"Obfuscate" works one photo at a time: it does everything Smallify does but first trims a little
+off all four edges, so the copy is not a pixel-exact crop of the original, and instead of the
+automatic " (small).jpg" name it asks (via "Save As") where to put each copy.
 """
 
 import json
@@ -44,13 +51,17 @@ import wx
 from PIL import Image, ImageOps
 from send2trash import send2trash
 
-StateFileName="PhotoSmallify state.json"
+StateFileName="PhotoSmallify State.json"
 
 # The longer side of the small copy, in pixels, when nothing has been typed into the box.
 DefaultLongestSide=500
 
 # The JPEG quality the small copy is saved at.
 JpegQuality=90
+
+# How much Obfuscate trims off each of the four edges (a fraction of the width or height), before
+# the copy is smallified, so the result is not a pixel-exact crop of the original.
+ObfuscateTrimFraction=0.03
 
 # The file types which can be opened.
 OpenWildcard="Images (*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp)|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp|All files (*.*)|*.*"
@@ -158,6 +169,26 @@ def Smallify(im: Image.Image, box: tuple[int, int, int, int]|None, longestSide: 
         scale=longestSide/max(width, height)
         im=im.resize((max(1, round(width*scale)), max(1, round(height*scale))), Image.LANCZOS)
     return im
+
+
+# Trim a fraction off each of the four edges (for Obfuscate), so the copy is not a pixel-exact
+# crop of the original.  A photo too small to trim is left as it is.
+def TrimEdges(im: Image.Image, fraction: float) -> Image.Image:
+    width, height=im.size
+    dx=int(width*fraction)
+    dy=int(height*fraction)
+    if width-2*dx < 1 or height-2*dy < 1:
+        return im
+    return im.crop((dx, dy, width-dx, height-dy))
+
+
+# The Obfuscate copy: the photo cropped to the drawn box (if any), then trimmed a little off every
+# edge, then reduced so its longer side is longestSide.
+def Obfuscated(im: Image.Image, box: tuple[int, int, int, int]|None, longestSide: int) -> Image.Image:
+    if box is not None:
+        im=im.crop(box)
+    im=TrimEdges(im, ObfuscateTrimFraction)
+    return Smallify(im, None, longestSide)
 
 
 # Save the image as a JPEG by way of a temporary PNG, read back in, so that nothing of the
@@ -569,15 +600,28 @@ class PhotoSmallifyFrame(wx.Frame):
         self.PlaceWindow()
 
 
-    # Put the window where it was last time, if that is still on a screen.
+    # Put the window where it was last time.  If any part of that position now falls outside every
+    # screen (a monitor unplugged, the desktop rearranged), slide it -- and if need be shrink it --
+    # back onto a visible display rather than leaving it stranded off the edge.
     def PlaceWindow(self) -> None:
         window=self.State.get("Window")
-        if isinstance(window, list) and len(window) == 4:
-            x, y, width, height=window
-            if wx.Display.GetFromPoint(wx.Point(x+50, y+20)) != wx.NOT_FOUND:
-                self.SetSize(x, y, width, height)
-                return
-        self.Centre()
+        if not (isinstance(window, list) and len(window) == 4):
+            self.Centre()
+            return
+
+        rect=wx.Rect(int(window[0]), int(window[1]), int(window[2]), int(window[3]))
+        display=wx.Display.GetFromPoint(rect.GetTopLeft())
+        if display == wx.NOT_FOUND:
+            display=wx.Display.GetFromPoint(wx.Point(rect.x+rect.width//2, rect.y+rect.height//2))
+        if display == wx.NOT_FOUND:
+            display=0       # No screen under it at all; fall back to the primary one
+        area=wx.Display(display).GetClientArea()
+        if not area.Contains(rect):
+            rect.width=min(rect.width, area.width)
+            rect.height=min(rect.height, area.height)
+            rect.x=min(max(rect.x, area.x), area.x+area.width-rect.width)
+            rect.y=min(max(rect.y, area.y), area.y+area.height-rect.height)
+        self.SetSize(rect)
 
 
     def LoadPhoto(self, path: str) -> None:
@@ -724,14 +768,20 @@ class PhotoSmallifyFrame(wx.Frame):
         self.SetStatusText(f"Saved {os.path.basename(smallPath)}: {small.size[0]} x {small.size[1]}")
 
 
-    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".
+    # The mode radio pair: "Just Smallify" (the normal behaviour) or "Obfuscate".  Obfuscate works
+    # one photo at a time, so its Batch button becomes "Save As" and its Next button is greyed out:
+    # the user moves on by saving the photo (Save As) or skipping it.
     def OnModeChange(self, event) -> None:
         self.Obfuscate=self.rbObfuscate.GetValue()
+        self.bBatch.SetLabel("Save As..." if self.Obfuscate else "Process Batch")
+        self.bNext.Enable(not self.Obfuscate)
 
 
     # Next: process the photo now showing and move to the next.  Skip: move on, leaving it alone.
     # Delete: recycle the original and move on.
     def OnNext(self, event) -> None:
+        if not self.bNext.IsEnabled():     # Greyed out in Obfuscate mode (Right-arrow included)
+            return
         self.StepQueue(process=True, delete=False)
 
     def OnSkip(self, event) -> None:
@@ -745,8 +795,8 @@ class PhotoSmallifyFrame(wx.Frame):
     # the one now showing and everything after it -- in one go.  Those already handled by hand
     # (Next/Skip/Delete'd) are left as the user left them.
     def OnProcessBatch(self, event) -> None:
-        if self.Obfuscate:
-            self.SetStatusText("Process Batch is not wired up for Obfuscate yet")
+        if self.Obfuscate:          # The same button reads "Save As..." in Obfuscate mode
+            self.OnSaveAs(event)
             return
         rest=self.Queue[max(self.QueueIndex, 0):]
         if len(rest) == 0:
@@ -769,6 +819,38 @@ class PhotoSmallifyFrame(wx.Frame):
                           "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
 
 
+    # Save As (Obfuscate mode): make the obfuscated copy of the photo now showing -- cropped to the
+    # drawn box if any, trimmed a little off every edge, smallified and stripped of metadata -- under
+    # a name the user chooses, then move on to the next photo in the queue.
+    def OnSaveAs(self, event) -> None:
+        if self.Photo.Image is None:
+            return
+        path=self.Queue[self.QueueIndex] if 0 <= self.QueueIndex < len(self.Queue) else self.PhotoPath
+
+        longestSide=self.LongestSide()
+        if longestSide is None:
+            return
+
+        suggested=SmallName(path)
+        with wx.FileDialog(self, "Save obfuscated copy as", defaultDir=os.path.dirname(suggested),
+                           defaultFile=os.path.basename(suggested), wildcard="JPEG (*.jpg)|*.jpg",
+                           style=wx.FD_SAVE|wx.FD_OVERWRITE_PROMPT) as dlg:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            outPath=dlg.GetPath()
+
+        try:
+            SaveAsCleanJpeg(Obfuscated(self.Photo.Image, self.Photo.CropBox(), longestSide), outPath)
+        except Exception as e:
+            wx.MessageBox(f"Unable to save {os.path.basename(outPath)}:\n{e}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
+            return
+
+        self.Processed+=1
+        self.SetStatusText(f"Saved {os.path.basename(outPath)}")
+        self.QueueIndex+=1
+        self.ShowQueueCurrent()
+
+
     # Esc clears the rectangle; Right does Next and Del does Delete (but not while the size box
     # has focus, where those keys do their usual editing).  Everything else goes on as before.
     def OnCharHook(self, event) -> None:
@@ -787,6 +869,13 @@ class PhotoSmallifyFrame(wx.Frame):
 
 
     def OnClose(self, event) -> None:
+        # A crop drawn on the photo now showing is unsaved work (the small/obfuscated copy has not
+        # been made); don't let it be lost to a quit without a word.
+        if event.CanVeto() and self.Photo.Image is not None and self.Photo.Rectangle is not None:
+            if wx.MessageBox("A crop has been drawn on this photo but no copy has been saved yet.\n\nExit anyway?",
+                             "PhotoSmallify", wx.YES_NO|wx.ICON_QUESTION, self) != wx.YES:
+                event.Veto()
+                return
         if not self.IsIconized() and not self.IsMaximized():
             x, y=self.GetPosition()
             width, height=self.GetSize()
