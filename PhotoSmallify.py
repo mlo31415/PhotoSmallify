@@ -490,9 +490,11 @@ class PhotoSmallifyFrame(wx.Frame):
         self.Obfuscate=False        # The mode toggle; no effect on Save yet
 
         # The photos dropped in, stepped through one at a time with Next/Skip/Delete.  QueueIndex
-        # is the one now showing, or -1 while only the "N photos dropped" count is up.
+        # is the one now showing, or -1 while only the "N photos dropped" count is up.  Processed
+        # counts the small copies made from the current drop, for the "nn Photos Processed" tally.
         self.Queue: list[str]=[]
         self.QueueIndex=-1
+        self.Processed=0
 
         fileMenu=wx.Menu()
         miOpen=fileMenu.Append(wx.ID_OPEN, "&Open...\tCtrl+O")
@@ -598,6 +600,7 @@ class PhotoSmallifyFrame(wx.Frame):
         if len(paths) == 0:
             return
         self.Queue=paths
+        self.Processed=0
         if len(paths) == 1:
             self.QueueIndex=0
             self.LoadPhoto(paths[0])
@@ -620,9 +623,9 @@ class PhotoSmallifyFrame(wx.Frame):
             self.QueueIndex=-1
             self.PhotoPath=""
             self.Photo.SetImage(None)
-            self.Photo.SetMessage("")
+            self.Photo.SetMessage(f"{self.Processed} Photos Processed")
             self.SetTitle("PhotoSmallify")
-            self.SetStatusText("Done")
+            self.SetStatusText(f"{self.Processed} Photos Processed")
 
 
     # Act on the photo now showing and move on to the next in the queue.  Next makes a small copy
@@ -646,6 +649,7 @@ class PhotoSmallifyFrame(wx.Frame):
                 if err != "":
                     wx.MessageBox(f"Unable to save:\n{err}", "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
                     return
+                self.Processed+=1
                 self.SetStatusText(f"Made {os.path.basename(SmallName(path))}")
         self.QueueIndex+=1
         self.ShowQueueCurrent()
@@ -669,6 +673,7 @@ class PhotoSmallifyFrame(wx.Frame):
             path=dlg.GetPath()
         self.Queue=[path]       # A one-photo queue, so Next/Skip/Delete work the same way
         self.QueueIndex=0
+        self.Processed=0
         self.LoadPhoto(path)
 
 
@@ -735,31 +740,32 @@ class PhotoSmallifyFrame(wx.Frame):
         self.StepQueue(process=False, delete=True)
 
 
-    # Process Batch (Just Smallify only): make a small copy of every dropped photo at once.
+    # Process Batch (Just Smallify only): make a small copy of the photos not yet stepped over --
+    # the one now showing and everything after it -- in one go.  Those already handled by hand
+    # (Next/Skip/Delete'd) are left as the user left them.
     def OnProcessBatch(self, event) -> None:
         if self.Obfuscate:
             self.SetStatusText("Process Batch is not wired up for Obfuscate yet")
             return
-        if len(self.Queue) == 0:
+        rest=self.Queue[max(self.QueueIndex, 0):]
+        if len(rest) == 0:
             self.SetStatusText("Nothing to batch -- drop some photos first")
             return
         longestSide=self.LongestSide()
         if longestSide is None:
             return
-        made=0
         failed=[]
-        for path in self.Queue:
+        for path in rest:
             err=self.MakeSmallCopy(path, None, longestSide)      # whole-batch copies are not cropped
             if err == "":
-                made+=1
+                self.Processed+=1
             else:
                 failed.append(err)
         self.QueueIndex=len(self.Queue)
-        self.ShowQueueCurrent()         # queue consumed -> empties the window
+        self.ShowQueueCurrent()         # queue consumed -> shows the "nn Photos Processed" tally
         if len(failed) > 0:
             wx.MessageBox("Could not make a small copy of:\n\n"+"\n".join(failed),
                           "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
-        self.SetStatusText(f"Made {made} small {'copy' if made == 1 else 'copies'}")
 
 
     # Esc clears the rectangle.  Everything else goes on to wherever it was going.
