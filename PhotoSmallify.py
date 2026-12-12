@@ -294,15 +294,15 @@ class PhotoSmallifyDropTarget(wx.DropTarget):
         self.FileObj=wx.FileDataObject()
         self.BitmapObj=wx.BitmapDataObject()
         self.TextObj=wx.TextDataObject()
-        # A browser offers an image both as its pixels and as its URL.  Prefer the pixels: they need
-        # no fetch and no login, where fetching the URL would fail on a signed-in gallery.  The pixels
-        # come across as a Windows DIB (CF_DIB) -- which wx.BitmapDataObject does NOT advertise, so it
-        # has to be grabbed explicitly with a CustomDataObject.  (A file drag offers only the file, so
-        # that is still used when it is all there is.)  Text (the URL) is the last resort.
+        # A browser offers an image both as its pixels (a Windows DIB, CF_DIB -- which wx.BitmapData-
+        # Object does not advertise, so it is grabbed explicitly here) and as its URL.  We want the
+        # pixels: they need no fetch and no login, where fetching the URL fails on a signed-in gallery.
+        # But wx matches whichever format the *source* lists first, and a browser lists the URL ahead
+        # of the pixels -- so while the Text object is in the composite the URL always wins.  So Text
+        # is left OUT: the pixels (or a dropped file) are taken, and a URL-only drag is simply refused.
         self.Composite.Add(self.DibObj, True)
         self.Composite.Add(self.FileObj)
         self.Composite.Add(self.BitmapObj)
-        self.Composite.Add(self.TextObj)
         self.SetDataObject(self.Composite)
 
     def OnData(self, x, y, defResult):
