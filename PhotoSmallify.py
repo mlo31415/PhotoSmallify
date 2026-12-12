@@ -51,16 +51,14 @@ by writing the copy out to a temporary PNG and reading it back before saving the
 of the automatic " (small).jpg" name it asks (via "Save As") where to put each copy.
 """
 
-import base64
 import json
 import os
 import sys
 import tempfile
-import urllib.request
 from io import BytesIO
 
 import wx
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps
 from send2trash import send2trash
 
 StateFileName="PhotoSmallify state.json"
@@ -74,10 +72,6 @@ JpegQuality=90
 # How much Obfuscate trims off each of the four edges (a fraction of the width or height), before
 # the copy is smallified, so the result is not a pixel-exact crop of the original.
 ObfuscateTrimFraction=0.03
-
-# An image dragged in from a browser as a URL is fetched; this caps how much will be pulled down,
-# so a stray link cannot drag in something enormous.
-MaxDownloadBytes=50*1024*1024
 
 # The file types which can be opened.
 OpenWildcard="Images (*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp)|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp|All files (*.*)|*.*"
@@ -305,8 +299,7 @@ def SmallName(path: str) -> str:
 
 # Accepts a photo dropped on the window and hands it to the frame.  As well as files (dropped from
 # Explorer), it takes an image dragged straight out of a browser window, which arrives not as a file
-# but as a bitmap or, failing that, as the image's URL -- so a FileDropTarget alone would refuse it
-# with the no-drop cursor.
+# but as the image's pixels -- so a FileDropTarget alone would refuse it with the no-drop cursor.
 class PhotoSmallifyDropTarget(wx.DropTarget):
     def __init__(self, frame: "PhotoSmallifyFrame") -> None:
         wx.DropTarget.__init__(self)
@@ -315,13 +308,11 @@ class PhotoSmallifyDropTarget(wx.DropTarget):
         self.DibObj=wx.CustomDataObject(wx.DataFormat(wx.DF_DIB))
         self.FileObj=wx.FileDataObject()
         self.BitmapObj=wx.BitmapDataObject()
-        self.TextObj=wx.TextDataObject()
-        # A browser offers an image both as its pixels (a Windows DIB, CF_DIB -- which wx.BitmapData-
-        # Object does not advertise, so it is grabbed explicitly here) and as its URL.  We want the
-        # pixels: they need no fetch and no login, where fetching the URL fails on a signed-in gallery.
-        # But wx matches whichever format the *source* lists first, and a browser lists the URL ahead
-        # of the pixels -- so while the Text object is in the composite the URL always wins.  So Text
-        # is left OUT: the pixels (or a dropped file) are taken, and a URL-only drag is simply refused.
+        # A browser hands an image's pixels across as a Windows DIB (CF_DIB) -- which wx.BitmapData-
+        # Object does not advertise, so it is grabbed explicitly here.  (A file drag offers only the
+        # file, so that is still used when it is all there is.)  A browser also offers the image's
+        # URL, but that is deliberately not taken: fetching it fails on a signed-in gallery, and wx
+        # would match it ahead of the pixels anyway.  Such images come in by Copy image + Ctrl+V.
         self.Composite.Add(self.DibObj, True)
         self.Composite.Add(self.FileObj)
         self.Composite.Add(self.BitmapObj)
@@ -342,8 +333,6 @@ class PhotoSmallifyDropTarget(wx.DropTarget):
             bmp=self.BitmapObj.GetBitmap()
             if bmp.IsOk():
                 wx.CallAfter(self.Frame.BitmapDropped, bmp)
-        elif fmt in (wx.DF_TEXT, wx.DF_UNICODETEXT):
-            wx.CallAfter(self.Frame.TextDropped, self.TextObj.GetText())
         return defResult
 
 
@@ -795,42 +784,6 @@ class PhotoSmallifyFrame(wx.Frame):
             self.SetStatusText("Could not read the dropped image")
             return
         self.ShowDroppedImage(im)
-
-
-    # An image dragged in from a browser as text (its URL, or a data: URL): fetch and show it.
-    def TextDropped(self, text: str) -> None:
-        url=text.strip().splitlines()[0].strip() if text.strip() else ""
-        im=self.ImageFromUrl(url)       # sets a status line itself if it cannot
-        if im is not None:
-            self.ShowDroppedImage(im)
-
-
-    # Fetch a dropped URL (http/https or a base64 data: URL) and read it as an image, or return None
-    # (having said why in the status bar).
-    def ImageFromUrl(self, url: str) -> Image.Image|None:
-        try:
-            if url.startswith("data:"):
-                header, _, rest=url.partition(",")
-                if ";base64" not in header:
-                    self.SetStatusText("That dropped data isn't an image I can read")
-                    return None
-                return LoadImageFromBytes(base64.b64decode(rest))
-            if not (url.startswith("http://") or url.startswith("https://")):
-                self.SetStatusText("The dropped text isn't an image URL")
-                return None
-            request=urllib.request.Request(url, headers={"User-Agent": "PhotoSmallify"})
-            with urllib.request.urlopen(request, timeout=10) as response:
-                data=response.read(MaxDownloadBytes+1)
-            if len(data) > MaxDownloadBytes:
-                self.SetStatusText("That image is too big to fetch")
-                return None
-            return LoadImageFromBytes(data)
-        except UnidentifiedImageError:
-            self.SetStatusText("That link didn't point straight at an image (a signed-in gallery often won't let one through)")
-            return None
-        except Exception as e:
-            self.SetStatusText(f"Could not fetch the dropped image: {e}")
-            return None
 
 
     # Put a file-less image (dragged in from a browser, or pasted from the clipboard) up on its own.
