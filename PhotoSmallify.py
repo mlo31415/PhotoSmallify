@@ -768,11 +768,20 @@ class PhotoSmallifyFrame(wx.Frame):
                           "PhotoSmallify", wx.OK|wx.ICON_ERROR, self)
 
 
-    # Esc clears the rectangle.  Everything else goes on to wherever it was going.
+    # Esc clears the rectangle; Right does Next and Del does Delete (but not while the size box
+    # has focus, where those keys do their usual editing).  Everything else goes on as before.
     def OnCharHook(self, event) -> None:
-        if event.GetKeyCode() == wx.WXK_ESCAPE and self.Photo.Dragging is None:
+        key=event.GetKeyCode()
+        if key == wx.WXK_ESCAPE and self.Photo.Dragging is None:
             self.Photo.ClearRectangle()
             return
+        if self.FindFocus() is not self.tLongestSide:
+            if key == wx.WXK_RIGHT:
+                self.OnNext(event)
+                return
+            if key in (wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE):
+                self.OnDelete(event)
+                return
         event.Skip()
 
 
