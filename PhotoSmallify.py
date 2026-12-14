@@ -36,9 +36,11 @@ File/Save (Ctrl-S) then makes the small copy:
       good (so no orientation tag is kept) and the small embedded thumbnail is dropped.
 
 The copy is saved beside the original, under the original's name with " (small)" added and
-a .jpg extension: "Worldcon 1939.png" becomes "Worldcon 1939 (small).jpg".  If that file is
-already there the user is asked before it is replaced.  Once saved, the window is emptied
-ready for the next photo.
+a .jpg extension: "Worldcon 1939.png" becomes "Worldcon 1939 (small).jpg".  A photo whose name
+already ends in " (small)" is not doubled: the copy keeps that name and overwrites the original,
+so re-processing a "(small)" file does not pile up "(small) (small)".  If that file is already
+there the user is asked before it is replaced.  Once saved, the window is emptied ready for the
+next photo.
 
 The window's size and position and the folder last opened from are remembered from one run
 of the program to the next in "PhotoSmallify State.json" alongside this program.  Should that
@@ -311,9 +313,13 @@ def SaveAsCleanJpeg(im: Image.Image, path: str) -> None:
 
 
 # The name the small copy is saved under: the original's, with " (small)" added and a .jpg
-# extension, in the same folder.
+# extension, in the same folder.  A name already ending in " (small)" is not doubled -- the copy
+# overwrites the original, so re-processing a "(small)" file does not pile up "(small) (small)".
 def SmallName(path: str) -> str:
-    return os.path.splitext(path)[0]+" (small).jpg"
+    base=os.path.splitext(path)[0]
+    if not base.lower().endswith(" (small)"):
+        base+=" (small)"
+    return base+".jpg"
 
 
 # Accepts a photo dropped on the window and hands it to the frame.  As well as files (dropped from
