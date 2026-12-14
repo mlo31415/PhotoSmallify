@@ -29,6 +29,8 @@ File/Save (Ctrl-S) then makes the small copy:
       this one save and the box is then emptied, so the next save is back to 500.  A photo
       already that small or smaller is left at its own size: nothing is ever enlarged.
     * A transparent image is put on a white background, JPEG having no transparency.
+    * It is tagged to display at 250 dpi -- the density, or scale, at which it claims to be printed
+      or placed -- which changes that claimed physical size without touching any of its pixels.
     * The original's metadata -- the camera details, the date, the GPS position, the colour
       profile -- is carried into the copy, except that the photo is turned the right way up for
       good (so no orientation tag is kept) and the small embedded thumbnail is dropped.
@@ -68,6 +70,10 @@ DefaultLongestSide=500
 
 # The JPEG quality the small copy is saved at.
 JpegQuality=90
+
+# The DPI the small copy is tagged to display at.  This sets the density (resolution) metadata only
+# -- the physical size the photo claims when printed or placed -- without touching its pixels.
+SmallDPI=250
 
 # How much Obfuscate trims off each of the four edges (a fraction of the width or height), before
 # the copy is smallified, so the result is not a pixel-exact crop of the original.
@@ -260,12 +266,25 @@ def Obfuscated(im: Image.Image, box: tuple[int, int, int, int]|None, longestSide
     return Smallify(im, None, longestSide)
 
 
+# Return the EXIF bytes with their resolution tags set to dpi dots per inch, so that a viewer reading
+# the EXIF resolution sees the same density as the JFIF one the save's dpi= argument writes, rather
+# than the camera's original (usually 72).
+def WithResolution(exifBytes: bytes, dpi: int) -> bytes:
+    exif=Image.Exif()
+    exif.load(exifBytes)
+    exif[0x011A]=dpi        # XResolution
+    exif[0x011B]=dpi        # YResolution
+    exif[0x0128]=2          # ResolutionUnit: 2 = inches
+    return exif.tobytes()
+
+
 # Save the image as a JPEG, keeping the metadata it carries (the EXIF and colour profile LoadImage
-# put on its .info).  This is the Just-Smallify save: the copy keeps the camera's details.
+# put on its .info).  This is the Just-Smallify save: the copy keeps the camera's details.  It is
+# tagged to display at SmallDPI -- the density, or scale, only, so the pixels are untouched.
 def SaveSmallJpeg(im: Image.Image, path: str) -> None:
-    kwargs={"quality": JpegQuality}
+    kwargs={"quality": JpegQuality, "dpi": (SmallDPI, SmallDPI)}
     if im.info.get("exif"):
-        kwargs["exif"]=im.info["exif"]
+        kwargs["exif"]=WithResolution(im.info["exif"], SmallDPI)
     if im.info.get("icc_profile"):
         kwargs["icc_profile"]=im.info["icc_profile"]
     im.save(path, "JPEG", **kwargs)
@@ -283,7 +302,7 @@ def SaveAsCleanJpeg(im: Image.Image, path: str) -> None:
         im.save(tempPath, "PNG")
         with Image.open(tempPath) as reloaded:
             reloaded.load()
-            reloaded.save(path, "JPEG", quality=JpegQuality)
+            reloaded.save(path, "JPEG", quality=JpegQuality, dpi=(SmallDPI, SmallDPI))
     finally:
         try:
             os.remove(tempPath)
